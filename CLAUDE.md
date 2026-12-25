@@ -26,8 +26,9 @@ Press F5 in VS Code to launch the Extension Development Host.
 - The webview preloads all images into an in-memory cache before rendering, so animation remains smooth at fast typing speeds.
 - The gacha pool is computed dynamically from what's still locked. Pull cost is 100 meows. Users are guaranteed a new item per pull.
 - Frame animation follows a ping-pong pattern: indices [0, 1, 2, 1] repeating. After 3 seconds idle, resets to frame 0. The equipped accessory's frames are driven by the same index so they stay in sync with the cat.
-- At most one accessory can be equipped per cat at a time. State is `activeAccessory: Record<string, string | null>`; the webview sends `set-accessory` with a nullable `accessoryId` (null to unequip). The collection UI uses radio buttons with an explicit "None" option, and reclicking the equipped accessory deselects it.
+- At most one accessory can be equipped per cat at a time. State is `activeAccessory: Record<string, string | null>`; the webview sends `set-accessory` with a nullable `accessoryId` (null to unequip). The drawer shows accessories for the active cat as single-select chips with an explicit "None" option, and reclicking the equipped accessory deselects it.
 - The webview uses VS Code CSS variables (`--vscode-*`) for theming -- do not hardcode colors.
+- The webview is designed for a small panel (about 250x200) under the file explorer. The cat stands behind a keyboard "deck" whose 10 keycaps show progress to the next reward; the collection is a drawer that keeps the cat visible. On short panels the drawer moves beside the cat (media queries at the end of `webview.css`). Check changes at small sizes first.
 - CSP is enforced in the webview HTML with a per-render nonce.
 
 ## File layout

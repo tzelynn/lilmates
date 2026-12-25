@@ -2,7 +2,7 @@ import * as vscode from 'vscode';
 import { CatAsset, LilMateState } from './types';
 
 const STATE_KEY = 'lilmate.state';
-const REWARD_INTERVAL = 100;
+export const REWARD_INTERVAL = 100;
 
 // Migration-friendly shape: older versions stored `activeAccessories: Record<string, string[]>`.
 interface LegacyState extends Omit<LilMateState, 'activeAccessory' | 'nextRewardAt'> {

@@ -31,6 +31,7 @@ export type ExtToWebviewMessage =
       type: 'init';
       catalogue: CatAsset[];
       state: LilMateState;
+      rewardInterval: number; // meows between rewards, drives the keycap progress
       frameUris: string[];
       accessoryUris: AccessoryFrameUris[];
     }
@@ -40,6 +41,7 @@ export type ExtToWebviewMessage =
       type: 'gacha-result';
       item: GachaItem;
       typeCount: number;
+      nextRewardAt: number;
       catFrameUri: string;
       accessoryFrameUri?: string;
     }
