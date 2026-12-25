@@ -24,23 +24,45 @@
   let activeFrameIdx = 0;
 
   // --- DOM refs ---
-  const catContainer = document.getElementById('cat-container');
-  const typeCountEl = document.getElementById('type-count');
-  const collectionBtn = document.getElementById('collection-btn');
-  const collectionPanel = document.getElementById('collection-panel');
-  const closeCollectionBtn = document.getElementById('close-collection');
-  const collectionBackBtn = document.getElementById('collection-back');
-  const collectionTitle = document.getElementById('collection-title');
-  const collectionContent = document.getElementById('collection-content');
-  const collectionProgress = document.getElementById('collection-progress');
-  const gachaOverlay = document.getElementById('gacha-overlay');
-  const gachaResultBanner = document.getElementById('gacha-result-banner');
-  const gachaResultArt = document.getElementById('gacha-result-art');
-  const gachaResultName = document.getElementById('gacha-result-name');
-  const gachaCloseBtn = document.getElementById('gacha-close');
+  const $ = (id) => /** @type {HTMLElement} */ (document.getElementById(id));
+  const stage = $('stage');
+  const catContainer = $('cat-container');
+  const catNameEl = $('cat-name');
+  const typeCountEl = $('type-count');
+  const meowEl = $('meow');
+  const confettiEl = $('confetti');
+  const drawer = $('drawer');
+  const drawerBtn = $('drawer-btn');
+  const keysEl = $('keys');
+  const hintEl = $('hint');
+  const rewardEl = $('reward');
+  const rewardArt = $('reward-art');
+  const rewardKind = $('reward-kind');
+  const rewardName = $('reward-name');
+  const rewardUseBtn = $('reward-use');
+  const rewardCloseBtn = $('reward-close');
 
-  /** @type {{mode: 'cats'} | {mode: 'accessories', catId: string}} */
-  let collectionView = { mode: 'cats' };
+  // --- Keycaps ---
+  const KEY_COUNT = 10;
+  const KEY_PRESS_MS = 110;
+  let rewardInterval = 100;
+  const keyNodes = Array.from({ length: KEY_COUNT }, () => {
+    const key = document.createElement('i');
+    key.className = 'key';
+    keysEl.appendChild(key);
+    return key;
+  });
+  let pressedKey = -1;
+  let pressTimer = null;
+
+  // Unlocked but not yet looked at, as "cat" or "cat/accessory" keys.
+  const unseen = new Set();
+
+  const REWARD_VISIBLE_MS = 10000;
+  let rewardTimer = null;
+  const CONFETTI_MS = 2000; // longest delay + duration in webview.css, rounded up
+  let confettiTimer = null;
+  let rewardItem = null;
 
   // --- Image preloading ---
   const imageCache = new Map();
@@ -119,6 +141,8 @@
   function advanceFrame() {
     frameIndex = (frameIndex + 1) % PING_PONG.length;
     showFrame(PING_PONG[frameIndex]);
+    pressRandomKey();
+    document.body.classList.add('typing');
     resetIdleTimer();
   }
 
@@ -129,168 +153,215 @@
     idleTimer = setTimeout(() => {
       frameIndex = 0;
       showFrame(PING_PONG[0]);
+      document.body.classList.remove('typing');
     }, IDLE_TIMEOUT_MS);
   }
 
-  // --- Controls ---
+  // --- Deck ---
+  function pressRandomKey() {
+    keyNodes[pressedKey]?.classList.remove('pressed');
+    // Offset of 1..KEY_COUNT-1 so the same key never presses twice in a row.
+    const offset = 1 + Math.floor(Math.random() * (KEY_COUNT - 1));
+    pressedKey = (Math.max(pressedKey, 0) + offset) % KEY_COUNT;
+    keyNodes[pressedKey].classList.add('pressed');
+    clearTimeout(pressTimer);
+    pressTimer = setTimeout(() => {
+      keyNodes[pressedKey].classList.remove('pressed');
+    }, KEY_PRESS_MS);
+  }
+
+  function isCollectionComplete() {
+    return catalogue.every(
+      (cat) =>
+        state.unlockedCats.includes(cat.id) &&
+        cat.accessories.every((a) => isAccessoryUnlocked(cat.id, a.id))
+    );
+  }
+
+  function isAccessoryUnlocked(catId, accessoryId) {
+    return !!state.unlockedAccessories[catId]?.includes(accessoryId);
+  }
+
   function updateControls() {
-    typeCountEl.textContent = state ? String(state.typeCount) : '0';
+    if (!state) {return;}
+    typeCountEl.textContent = state.typeCount.toLocaleString();
+
+    const complete = isCollectionComplete();
+    const remaining = Math.min(
+      rewardInterval,
+      Math.max(0, state.nextRewardAt - state.typeCount)
+    );
+    const earned = complete ? rewardInterval : rewardInterval - remaining;
+    keyNodes.forEach((key, i) => {
+      const fill = Math.min(1, Math.max(0, (earned / rewardInterval) * KEY_COUNT - i));
+      key.style.setProperty('--fill', `${Math.round(fill * 100)}%`);
+    });
+
+    const hint = complete
+      ? 'everyone is here!'
+      : `${remaining} ${remaining === 1 ? 'meow' : 'meows'} to a surprise`;
+    hintEl.textContent = hint;
+    keysEl.title = hint;
+    keysEl.setAttribute('aria-valuemax', String(rewardInterval));
+    keysEl.setAttribute('aria-valuenow', String(earned));
+    keysEl.setAttribute('aria-valuetext', hint);
   }
 
-  // --- Collection ---
-  function renderCollection() {
-    if (!state || !catalogue.length) {return;}
+  function updateName() {
+    const cat = catalogue.find((c) => c.id === state?.activeCat);
+    catNameEl.textContent = cat ? cat.displayName.toLowerCase() : '';
+  }
 
-    // If we're in accessory view but the cat is no longer unlocked, bounce out.
-    if (collectionView.mode === 'accessories') {
-      const cat = catalogue.find((c) => c.id === collectionView.catId);
-      if (!cat || !state.unlockedCats.includes(cat.id)) {
-        collectionView = { mode: 'cats' };
-      }
+  // --- Drawer ---
+  function isDrawerOpen() {
+    return !drawer.classList.contains('hidden');
+  }
+
+  function setDrawerOpen(open) {
+    if (!open && isDrawerOpen()) {
+      unseen.clear();
     }
-
-    if (collectionView.mode === 'cats') {
-      renderCatList();
-    } else {
-      renderAccessoryView(collectionView.catId);
+    drawer.classList.toggle('hidden', !open);
+    document.body.classList.toggle('drawer-open', open);
+    drawerBtn.setAttribute('aria-expanded', String(open));
+    updateUnseenDot();
+    if (open) {
+      renderDrawer();
     }
   }
 
-  function renderCatList() {
-    collectionContent.innerHTML = '';
-    collectionBackBtn.classList.add('hidden');
-    collectionTitle.textContent = 'Collection';
+  function updateUnseenDot() {
+    drawerBtn.classList.toggle('has-new', unseen.size > 0 && !isDrawerOpen());
+  }
 
-    const totalCats = catalogue.length;
-    const unlockedCatCount = state.unlockedCats.length;
-    const totalAcs = catalogue.reduce((sum, c) => sum + c.accessories.length, 0);
-    const unlockedAcsCount = Object.values(state.unlockedAccessories)
-      .reduce((sum, arr) => sum + arr.length, 0);
-    const total = totalCats + totalAcs;
-    const unlocked = unlockedCatCount + unlockedAcsCount;
-    collectionProgress.textContent = `${unlocked} / ${total} unlocked`;
+  function renderDrawer() {
+    if (!state) {return;}
+    // Rebuilding drops focus and scroll; put both back afterwards.
+    const focusedKey = drawer.contains(document.activeElement)
+      ? /** @type {HTMLElement} */ (document.activeElement).dataset.key
+      : undefined;
+    const scrollTop = drawer.scrollTop;
+    drawer.textContent = '';
 
-    catalogue.forEach((cat) => {
-      const isUnlocked = state.unlockedCats.includes(cat.id);
-      const isActive = state.activeCat === cat.id;
-
-      const catDiv = document.createElement('div');
-      catDiv.className = 'collection-cat' +
-        (isActive ? ' active' : '') +
-        (isUnlocked ? '' : ' locked');
-
-      const header = document.createElement('div');
-      header.className = 'collection-cat-header' +
-        (isUnlocked ? '' : ' locked');
-
-      const thumb = document.createElement('img');
-      thumb.className = 'cat-thumb' + (isUnlocked ? '' : ' locked');
-      if (isUnlocked && cat.thumbUri) {
-        thumb.src = cat.thumbUri;
-      }
-      thumb.draggable = false;
-      header.appendChild(thumb);
-
-      const info = document.createElement('div');
-      info.className = 'cat-header-info';
-
-      const name = document.createElement('span');
-      name.className = 'collection-cat-name';
-      name.textContent = isUnlocked ? cat.displayName : '???';
-      info.appendChild(name);
-
-      if (isActive) {
-        const badge = document.createElement('span');
-        badge.className = 'active-indicator';
-        badge.textContent = 'Active';
-        info.appendChild(badge);
-      } else if (isUnlocked && cat.accessories.length > 0) {
-        const acsCount = state.unlockedAccessories[cat.id]?.length || 0;
-        const badge = document.createElement('span');
-        badge.className = 'cat-badge';
-        badge.textContent = `${acsCount}/${cat.accessories.length} accessories`;
-        info.appendChild(badge);
-      } else if (!isUnlocked) {
-        const badge = document.createElement('span');
-        badge.className = 'cat-badge';
-        badge.textContent = '🔒 Locked';
-        info.appendChild(badge);
-      }
-
-      header.appendChild(info);
-
-      if (isUnlocked && cat.accessories.length > 0) {
-        const chevron = document.createElement('span');
-        chevron.className = 'cat-chevron';
-        chevron.textContent = '›';
-        header.appendChild(chevron);
-      }
-
-      if (isUnlocked) {
-        header.addEventListener('click', () => {
-          if (!isActive) {
-            vscode.postMessage({ type: 'select-cat', catId: cat.id });
-          }
-          if (cat.accessories.length > 0) {
-            collectionView = { mode: 'accessories', catId: cat.id };
-            renderCollection();
-          }
+    drawer.appendChild(buildShelf(
+      'mates',
+      `${state.unlockedCats.length}/${catalogue.length}`,
+      catalogue.map((cat) => {
+        const unlocked = state.unlockedCats.includes(cat.id);
+        return buildChip({
+          key: cat.id,
+          name: cat.displayName,
+          art: buildImage(cat.thumbUri),
+          kind: 'cat',
+          unlocked,
+          active: state.activeCat === cat.id,
+          onClick: () => vscode.postMessage({ type: 'select-cat', catId: cat.id }),
         });
-      }
+      })
+    ));
 
-      catDiv.appendChild(header);
-      collectionContent.appendChild(catDiv);
-    });
-  }
+    const cat = catalogue.find((c) => c.id === state.activeCat);
+    if (cat && cat.accessories.length > 0) {
+      const equipped = getActiveAccessoryId();
+      const equip = (accessoryId) =>
+        vscode.postMessage({ type: 'set-accessory', catId: cat.id, accessoryId });
+      const none = document.createElement('span');
+      none.className = 'none-mark';
 
-  function renderAccessoryView(catId) {
-    collectionContent.innerHTML = '';
-    const cat = catalogue.find((c) => c.id === catId);
-    if (!cat) {
-      collectionView = { mode: 'cats' };
-      renderCatList();
-      return;
+      const chips = [buildChip({
+        key: `${cat.id}/`,
+        name: 'None',
+        art: none,
+        kind: 'none',
+        unlocked: true,
+        active: equipped === null,
+        onClick: () => equip(null),
+      })];
+      cat.accessories.forEach((acs) => {
+        const active = equipped === acs.id;
+        chips.push(buildChip({
+          key: `${cat.id}/${acs.id}`,
+          name: acs.displayName,
+          art: buildAccessoryArt(acs),
+          kind: 'accessory',
+          unlocked: isAccessoryUnlocked(cat.id, acs.id),
+          active,
+          onClick: () => equip(active ? null : acs.id),
+        }));
+      });
+      const owned = state.unlockedAccessories[cat.id]?.length ?? 0;
+      drawer.appendChild(buildShelf('closet', `${owned}/${cat.accessories.length}`, chips));
     }
 
-    collectionBackBtn.classList.remove('hidden');
-    collectionTitle.textContent = cat.displayName;
+    drawer.scrollTop = scrollTop;
+    if (focusedKey !== undefined) {
+      /** @type {HTMLElement | undefined} */ (
+        Array.from(drawer.querySelectorAll('button')).find((b) => b.dataset.key === focusedKey)
+      )?.focus();
+    }
+  }
 
-    const totalAcs = cat.accessories.length;
-    const unlockedAcs = state.unlockedAccessories[cat.id]?.length || 0;
-    collectionProgress.textContent = totalAcs
-      ? `${unlockedAcs} / ${totalAcs} accessories`
-      : 'No accessories';
+  function buildShelf(title, count, chips) {
+    const shelf = document.createElement('div');
+    shelf.className = 'shelf';
+    shelf.setAttribute('role', 'group');
+    shelf.setAttribute('aria-label', title);
 
-    const equippedForCat = state.activeAccessory[cat.id] ?? null;
+    const head = document.createElement('div');
+    head.className = 'shelf-head';
+    const label = document.createElement('span');
+    label.textContent = title;
+    const tally = document.createElement('span');
+    tally.textContent = count;
+    head.append(label, tally);
 
-    const grid = document.createElement('div');
-    grid.className = 'accessory-grid';
+    const row = document.createElement('div');
+    row.className = 'chips';
+    row.append(...chips);
+    shelf.append(head, row);
+    return shelf;
+  }
 
-    grid.appendChild(buildAccessoryTile({
-      cat,
-      id: null,
-      displayName: 'None',
-      thumbUri: null,
-      unlocked: true,
-      active: equippedForCat === null,
-      isNone: true,
-    }));
+  function buildChip({ key, name, art, kind, unlocked, active, onClick }) {
+    const chip = document.createElement('button');
+    chip.type = 'button';
+    chip.dataset.key = key;
+    chip.className = `chip chip-${kind}` +
+      (unlocked ? '' : ' locked') +
+      (unlocked && unseen.has(key) ? ' has-new' : '');
+    // aria-disabled rather than disabled so the tooltip and focus still work.
+    chip.setAttribute('aria-disabled', String(!unlocked));
+    chip.setAttribute('aria-pressed', String(active));
+    chip.title = unlocked ? name : 'Locked. Keep typing!';
+    chip.setAttribute('aria-label', unlocked ? name : `Locked ${kind}`);
+    chip.appendChild(art);
+    if (unlocked) {
+      chip.addEventListener('click', onClick);
+    }
+    return chip;
+  }
 
-    cat.accessories.forEach((acs) => {
-      const acsUnlocked = !!state.unlockedAccessories[cat.id]?.includes(acs.id);
-      grid.appendChild(buildAccessoryTile({
-        cat,
-        id: acs.id,
-        displayName: acs.displayName,
-        thumbUri: acs.thumbUri,
-        thumbSvg: acs.thumbSvg,
-        unlocked: acsUnlocked,
-        active: equippedForCat === acs.id,
-        isNone: false,
-      }));
-    });
+  function buildImage(uri) {
+    const img = document.createElement('img');
+    img.src = uri;
+    img.alt = '';
+    img.draggable = false;
+    return img;
+  }
 
-    collectionContent.appendChild(grid);
+  function buildAccessoryArt(acs) {
+    if (!acs.thumbSvg) {
+      return buildImage(acs.thumbUri);
+    }
+    const holder = document.createElement('span');
+    holder.innerHTML = acs.thumbSvg;
+    const svgEl = holder.querySelector('svg');
+    if (svgEl) {
+      svgEl.removeAttribute('width');
+      svgEl.removeAttribute('height');
+      zoomSvgToContent(svgEl);
+    }
+    return holder;
   }
 
   function zoomSvgToContent(svgEl) {
@@ -312,99 +383,105 @@
     });
   }
 
-  function buildAccessoryTile({ cat, id, displayName, thumbUri, thumbSvg, unlocked, active, isNone }) {
-    const tile = document.createElement('button');
-    tile.type = 'button';
-    tile.className = 'accessory-tile' +
-      (active ? ' active' : '') +
-      (unlocked ? '' : ' locked');
-    tile.disabled = !unlocked;
+  // --- Reward toast ---
+  function showReward(item, catFrameUri) {
+    const cat = catalogue.find((c) => c.id === item.catId);
+    const acs = cat?.accessories.find((a) => a.id === item.accessoryId);
+    rewardItem = item;
 
-    const thumbWrap = document.createElement('div');
-    thumbWrap.className = 'accessory-thumb-wrap' + (unlocked ? '' : ' locked');
-    if (isNone) {
-      const noneMark = document.createElement('span');
-      noneMark.className = 'accessory-thumb-none';
-      noneMark.textContent = '∅';
-      thumbWrap.appendChild(noneMark);
-    } else if (unlocked && thumbSvg) {
-      const svgHolder = document.createElement('div');
-      svgHolder.className = 'accessory-thumb';
-      svgHolder.innerHTML = thumbSvg;
-      const svgEl = svgHolder.querySelector('svg');
-      if (svgEl) {
-        svgEl.classList.add('accessory-thumb-svg');
-        svgEl.removeAttribute('width');
-        svgEl.removeAttribute('height');
-        svgEl.setAttribute('preserveAspectRatio', 'xMidYMid meet');
-        zoomSvgToContent(svgEl);
-      }
-      thumbWrap.appendChild(svgHolder);
-    } else if (unlocked && thumbUri) {
-      const img = document.createElement('img');
-      img.className = 'accessory-thumb';
-      img.src = thumbUri;
-      img.draggable = false;
-      thumbWrap.appendChild(img);
-    } else {
-      const lock = document.createElement('span');
-      lock.className = 'accessory-thumb-lock';
-      lock.textContent = '🔒';
-      thumbWrap.appendChild(lock);
+    rewardKind.textContent = acs ? `for ${cat.displayName}` : 'new mate!';
+    rewardName.textContent = acs ? acs.displayName : item.displayName;
+    rewardUseBtn.textContent = acs ? 'Wear' : 'Meet';
+    rewardArt.textContent = '';
+    rewardEl.classList.remove('hidden');
+    rewardArt.appendChild(acs ? buildAccessoryArt(acs) : buildImage(catFrameUri));
+
+    throwConfetti();
+    startRewardTimer();
+  }
+
+  function hideReward() {
+    clearTimeout(rewardTimer);
+    rewardItem = null;
+    rewardEl.classList.add('hidden');
+  }
+
+  function startRewardTimer() {
+    clearTimeout(rewardTimer);
+    if (rewardItem) {
+      rewardTimer = setTimeout(hideReward, REWARD_VISIBLE_MS);
     }
-    tile.appendChild(thumbWrap);
+  }
 
-    const label = document.createElement('span');
-    label.className = 'accessory-tile-name';
-    label.textContent = unlocked ? displayName : '???';
-    tile.appendChild(label);
-
-    if (active) {
-      const badge = document.createElement('span');
-      badge.className = 'accessory-tile-badge';
-      badge.textContent = 'Equipped';
-      tile.appendChild(badge);
+  function throwConfetti() {
+    confettiEl.textContent = '';
+    for (let i = 0; i < 18; i++) {
+      const bit = document.createElement('i');
+      bit.style.left = `${Math.random() * 100}%`;
+      bit.style.animationDelay = `${Math.random() * 0.4}s`;
+      confettiEl.appendChild(bit);
     }
+    // Leftover bits would replay whenever the stage is hidden and reshown.
+    clearTimeout(confettiTimer);
+    confettiTimer = setTimeout(() => { confettiEl.textContent = ''; }, CONFETTI_MS);
+  }
 
-    tile.addEventListener('click', () => {
-      if (!unlocked) {return;}
-      if (active && !isNone) {
-        vscode.postMessage({
-          type: 'set-accessory',
-          catId: cat.id,
-          accessoryId: null,
-        });
-      } else {
-        vscode.postMessage({
-          type: 'set-accessory',
-          catId: cat.id,
-          accessoryId: isNone ? null : id,
-        });
+  /** Rewards earned while the view was hidden arrive only via init. */
+  function markUnlockedSince(previous) {
+    for (const catId of state.unlockedCats) {
+      if (!previous.unlockedCats.includes(catId)) {
+        unseen.add(catId);
       }
-    });
-
-    return tile;
+    }
+    for (const [catId, ids] of Object.entries(state.unlockedAccessories)) {
+      for (const id of ids) {
+        if (!previous.unlockedAccessories[catId]?.includes(id)) {
+          unseen.add(`${catId}/${id}`);
+        }
+      }
+    }
   }
 
   // --- Event listeners ---
-  collectionBtn.addEventListener('click', () => {
-    collectionView = { mode: 'cats' };
-    renderCollection();
-    collectionPanel.classList.remove('hidden');
+  drawerBtn.addEventListener('click', () => setDrawerOpen(!isDrawerOpen()));
+
+  document.addEventListener('keydown', (event) => {
+    if (event.key !== 'Escape') {return;}
+    if (rewardItem) {
+      hideReward();
+    } else if (isDrawerOpen()) {
+      setDrawerOpen(false);
+      drawerBtn.focus();
+    }
   });
 
-  closeCollectionBtn.addEventListener('click', () => {
-    collectionPanel.classList.add('hidden');
+  catContainer.addEventListener('click', () => {
+    // Restart the CSS animations even on rapid clicks.
+    stage.classList.remove('petted');
+    void stage.offsetWidth;
+    stage.classList.add('petted');
   });
+  meowEl.addEventListener('animationend', () => stage.classList.remove('petted'));
 
-  collectionBackBtn.addEventListener('click', () => {
-    collectionView = { mode: 'cats' };
-    renderCollection();
+  rewardCloseBtn.addEventListener('click', hideReward);
+  rewardUseBtn.addEventListener('click', () => {
+    if (!rewardItem) {return;}
+    const { catId, accessoryId } = rewardItem;
+    vscode.postMessage({ type: 'select-cat', catId });
+    if (accessoryId) {
+      vscode.postMessage({ type: 'set-accessory', catId, accessoryId });
+    }
+    unseen.delete(accessoryId ? `${catId}/${accessoryId}` : catId);
+    updateUnseenDot();
+    hideReward();
   });
-
-  gachaCloseBtn.addEventListener('click', () => {
-    gachaOverlay.classList.add('hidden');
-  });
+  // Don't let the toast vanish from under the pointer or keyboard focus.
+  for (const type of ['pointerenter', 'focusin']) {
+    rewardEl.addEventListener(type, () => clearTimeout(rewardTimer));
+  }
+  for (const type of ['pointerleave', 'focusout']) {
+    rewardEl.addEventListener(type, startRewardTimer);
+  }
 
   // --- Message handling ---
   window.addEventListener('message', (event) => {
@@ -412,8 +489,13 @@
 
     switch (message.type) {
       case 'init': {
+        const previous = state;
         catalogue = message.catalogue;
         state = message.state;
+        rewardInterval = message.rewardInterval;
+        if (previous) {
+          markUnlockedSince(previous);
+        }
         if (!state.activeAccessory) {state.activeAccessory = {};}
         currentFrameUris = message.frameUris;
         currentAccessoryUris = message.accessoryUris;
@@ -421,8 +503,13 @@
 
         preloadAll(currentFrameUris, currentAccessoryUris).then(() => {
           renderCat();
-          updateControls();
         });
+        updateControls();
+        updateName();
+        updateUnseenDot();
+        if (isDrawerOpen()) {
+          renderDrawer();
+        }
         break;
       }
 
@@ -443,6 +530,8 @@
         const item = message.item;
         if (state) {
           state.typeCount = message.typeCount;
+          state.nextRewardAt = message.nextRewardAt;
+          unseen.add(item.accessoryId ? `${item.catId}/${item.accessoryId}` : item.catId);
           if (item.itemType === 'cat') {
             state.unlockedCats.push(item.catId);
           } else if (item.accessoryId) {
@@ -453,25 +542,11 @@
           }
         }
 
-        gachaResultBanner.textContent = item.itemType === 'cat' ? 'NEW MATE!' : 'NEW ITEM!';
-        gachaResultArt.innerHTML = '';
-        if (message.catFrameUri) {
-          const catImg = document.createElement('img');
-          catImg.className = 'gacha-result-cat-frame';
-          catImg.src = message.catFrameUri;
-          catImg.draggable = false;
-          gachaResultArt.appendChild(catImg);
+        showReward(item, message.catFrameUri);
+        updateUnseenDot();
+        if (isDrawerOpen()) {
+          renderDrawer();
         }
-        if (message.accessoryFrameUri) {
-          const acsImg = document.createElement('img');
-          acsImg.className = 'gacha-result-accessory-frame';
-          acsImg.src = message.accessoryFrameUri;
-          acsImg.draggable = false;
-          gachaResultArt.appendChild(acsImg);
-        }
-        gachaResultName.textContent = item.displayName;
-        gachaOverlay.classList.remove('hidden');
-
         updateControls();
         break;
       }
@@ -489,8 +564,9 @@
           renderCat();
         });
 
-        if (!collectionPanel.classList.contains('hidden')) {
-          renderCollection();
+        updateName();
+        if (isDrawerOpen()) {
+          renderDrawer();
         }
         break;
       }

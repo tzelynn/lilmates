@@ -2,7 +2,7 @@ import * as vscode from 'vscode';
 import * as fs from 'fs';
 import * as path from 'path';
 import { AccessoryFrameUris, CatAsset } from './types';
-import { StateManager } from './stateManager';
+import { REWARD_INTERVAL, StateManager } from './stateManager';
 import { GachaSystem } from './gachaSystem';
 
 export class CatViewProvider implements vscode.WebviewViewProvider {
@@ -67,6 +67,10 @@ export class CatViewProvider implements vscode.WebviewViewProvider {
     if (this.gachaSystem.canPull()) {
       const item = this.gachaSystem.pull();
       if (item) {
+        if (!this.view) {
+          // Sidebar never opened yet: the unlock is saved and arrives with init.
+          return;
+        }
         const cat = this.catalogue.find((c) => c.id === item.catId);
         const catFrameUri = cat
           ? this.getCatFrameUri(cat.id, cat.frameFileNames[1])
@@ -89,6 +93,7 @@ export class CatViewProvider implements vscode.WebviewViewProvider {
           type: 'gacha-result',
           item,
           typeCount: this.stateManager.getTypeCount(),
+          nextRewardAt: this.stateManager.getNextRewardAt(),
           catFrameUri,
           accessoryFrameUri,
         });
@@ -173,11 +178,13 @@ export class CatViewProvider implements vscode.WebviewViewProvider {
       })),
       state: {
         typeCount: state.typeCount,
+        nextRewardAt: state.nextRewardAt,
         unlockedCats: state.unlockedCats,
         unlockedAccessories: state.unlockedAccessories,
         activeCat: state.activeCat,
         activeAccessory: state.activeAccessory,
       },
+      rewardInterval: REWARD_INTERVAL,
       frameUris: activeCat
         ? activeCat.frameFileNames.map((f) => this.getCatFrameUri(state.activeCat, f))
         : [],
@@ -269,67 +276,49 @@ export class CatViewProvider implements vscode.WebviewViewProvider {
   <title>LilMate</title>
 </head>
 <body>
-  <div id="cat-display">
-    <div class="cat-container" id="cat-container">
-      <!-- Frames and accessories injected by JS -->
+  <main id="main">
+    <section id="stage" aria-label="Your mate">
+      <div class="tag" id="name-tag"><span id="cat-name"></span><i class="caret" aria-hidden="true"></i></div>
+      <div class="tag" id="count-tag" title="Total meows">
+        <svg viewBox="0 0 24 24" aria-hidden="true">
+          <ellipse cx="5" cy="11" rx="2.2" ry="2.8"/>
+          <ellipse cx="9.5" cy="6" rx="2.2" ry="2.8"/>
+          <ellipse cx="14.5" cy="6" rx="2.2" ry="2.8"/>
+          <ellipse cx="19" cy="11" rx="2.2" ry="2.8"/>
+          <path d="M12 11c-3.4 0-6.1 2.8-6.1 5.8 0 2 1.5 3.4 3.3 3.4 1.1 0 1.7-.4 2.8-.4s1.7.4 2.8.4c1.8 0 3.3-1.4 3.3-3.4 0-3-2.7-5.8-6.1-5.8z"/>
+        </svg>
+        <span id="type-count">0</span>
+      </div>
+      <div id="cat-container"><!-- Frames and accessories injected by JS --></div>
+      <div id="meow" aria-hidden="true">meow!</div>
+      <div id="confetti" aria-hidden="true"></div>
+    </section>
+    <section id="drawer" class="hidden" aria-label="Collection"></section>
+  </main>
+
+  <div id="reward" class="hidden" role="status">
+    <div id="reward-art"></div>
+    <div id="reward-text">
+      <span id="reward-kind"></span>
+      <strong id="reward-name"></strong>
     </div>
-  </div>
-  <div id="bottom-tabs">
-    <div class="bottom-tab" id="count-tab" title="Type to earn a reward every 100 letters">
-      <svg class="bottom-tab-svg bottom-tab-svg-paw" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
-        <ellipse cx="6" cy="10" rx="2" ry="2.4"/>
-        <ellipse cx="10" cy="6" rx="2" ry="2.4"/>
-        <ellipse cx="14" cy="6" rx="2" ry="2.4"/>
-        <ellipse cx="18" cy="10" rx="2" ry="2.4"/>
-        <path d="M12 10.5c-3.4 0-6.1 2.6-6.1 5.6 0 2.2 1.6 3.6 3.4 3.6 1 0 1.6-.35 2.7-.35s1.7.35 2.7.35c1.8 0 3.4-1.4 3.4-3.6 0-3-2.7-5.6-6.1-5.6z"/>
-      </svg>
-      <span class="bottom-tab-value" id="type-count">0</span>
-    </div>
-    <button class="bottom-tab" id="collection-btn" title="Collection">
-      <svg class="bottom-tab-svg bottom-tab-svg-grid" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
-        <rect x="3.5" y="3.5" width="7" height="7" rx="1.5"/>
-        <rect x="13.5" y="3.5" width="7" height="7" rx="1.5"/>
-        <rect x="3.5" y="13.5" width="7" height="7" rx="1.5"/>
-        <rect x="13.5" y="13.5" width="7" height="7" rx="1.5" class="filled"/>
-      </svg>
-    </button>
+    <button id="reward-use" type="button"></button>
+    <button id="reward-close" type="button" title="Dismiss" aria-label="Dismiss">&times;</button>
   </div>
 
-  <div id="collection-panel" class="hidden">
-    <div class="collection-header">
-      <button id="collection-back" class="collection-back hidden" title="Back">
-        <svg viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
-          <path d="M14 6 L8 12 L14 18"/>
+  <footer id="deck">
+    <div id="deck-row">
+      <div id="keys" role="progressbar" aria-label="Next surprise" aria-valuemin="0"><!-- Keycaps injected by JS --></div>
+      <button id="drawer-btn" type="button" aria-controls="drawer" aria-expanded="false" title="Mates and accessories" aria-label="Mates and accessories">
+        <svg class="icon-cat" viewBox="0 0 24 24" aria-hidden="true">
+          <path d="M4 5l4.5 2.5a10 10 0 0 1 7 0L20 5v8c0 4-3.6 7-8 7s-8-3-8-7z"/>
+          <path d="M9 12v.5M15 12v.5M10.5 15.5q1.5 1.2 3 0"/>
         </svg>
+        <svg class="icon-close" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>
       </button>
-      <span class="collection-header-icon" aria-hidden="true">
-        <svg viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg">
-          <rect x="5" y="4" width="14" height="17" rx="2"/>
-          <path d="M9 4 v-1 a1 1 0 0 1 1-1 h4 a1 1 0 0 1 1 1 v1"/>
-          <path d="M9 10 h6"/>
-          <path d="M9 14 h6"/>
-          <path d="M9 17 h4"/>
-        </svg>
-      </span>
-      <div class="collection-header-left">
-        <h3 id="collection-title">Collection</h3>
-        <span id="collection-progress" class="collection-progress"></span>
-      </div>
-      <button id="close-collection" title="Close">&times;</button>
     </div>
-    <div id="collection-content"></div>
-  </div>
-
-  <div id="gacha-overlay" class="hidden">
-    <div id="gacha-result-card">
-      <button id="gacha-close" title="Close">&times;</button>
-      <div id="gacha-result-banner">NEW!</div>
-      <div id="gacha-result-art-wrap">
-        <div id="gacha-result-art"></div>
-      </div>
-      <div id="gacha-result-name"></div>
-    </div>
-  </div>
+    <div id="hint"></div>
+  </footer>
 
   <script nonce="${nonce}" src="${jsUri}"></script>
 </body>

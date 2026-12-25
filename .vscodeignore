@@ -5,3 +5,9 @@ node_modules/**
 tsconfig.json
 .gitignore
 *.map
+.claude/**
+CLAUDE.md
+todo.txt
+package-lock.json
+*.vsix
+docs/**
